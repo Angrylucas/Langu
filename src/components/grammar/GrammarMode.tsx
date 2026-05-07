@@ -11,11 +11,13 @@ interface GrammarModeProps {
   onXpGained: (amount: number) => void
 }
 
+type Phase = 'learn' | 'quiz'
 type AnswerState = 'idle' | 'correct' | 'wrong'
 
 export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: GrammarModeProps) {
   const [exercises, setExercises] = useState<GrammarExercise[]>([])
   const [currentIdx, setCurrentIdx] = useState(0)
+  const [phase, setPhase] = useState<Phase>('learn')
   const [selected, setSelected] = useState<string | null>(null)
   const [fillAnswer, setFillAnswer] = useState('')
   const [answerState, setAnswerState] = useState<AnswerState>('idle')
@@ -42,16 +44,29 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
       created_at: new Date().toISOString(),
     }))
 
-    // Shuffle
     const shuffled = [...source].sort(() => Math.random() - 0.5).slice(0, 10)
     setExercises(shuffled)
     setCurrentIdx(0)
+    setPhase('learn')
     setLoading(false)
   }, [profile.native_language, learningLanguage])
 
   useEffect(() => { loadExercises() }, [loadExercises])
 
   const current = exercises[currentIdx]
+
+  const handleLearnNext = () => {
+    const next = currentIdx + 1
+    if (next >= exercises.length) {
+      setCurrentIdx(0)
+      setPhase('quiz')
+      setSelected(null)
+      setFillAnswer('')
+      setAnswerState('idle')
+    } else {
+      setCurrentIdx(next)
+    }
+  }
 
   const checkAnswer = (answer: string) => {
     if (answerState !== 'idle') return
@@ -61,9 +76,8 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
 
     if (isCorrect) {
       setStats(p => ({ ...p, correct: p.correct + 1 }))
-      const xp = 15
-      setXpEarned(p => p + xp)
-      onXpGained(xp)
+      setXpEarned(p => p + 15)
+      onXpGained(15)
     } else {
       setStats(p => ({ ...p, wrong: p.wrong + 1 }))
       cardRef.current?.classList.add('animate-shake')
@@ -73,14 +87,8 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
 
   const nextExercise = () => {
     const next = currentIdx + 1
-    if (next >= exercises.length) {
-      setSessionComplete(true)
-    } else {
-      setCurrentIdx(next)
-      setSelected(null)
-      setFillAnswer('')
-      setAnswerState('idle')
-    }
+    if (next >= exercises.length) setSessionComplete(true)
+    else { setCurrentIdx(next); setSelected(null); setFillAnswer(''); setAnswerState('idle') }
   }
 
   if (loading) {
@@ -93,7 +101,7 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
 
   if (exercises.length === 0) {
     return (
-      <ScreenWrapper onBack={onBack} language={learningLanguage}>
+      <ScreenWrapper onBack={onBack} phase="learn" language={learningLanguage}>
         <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
           <div className="text-6xl mb-4">😅</div>
           <h2 className="text-2xl font-black text-gray-800 mb-2">No exercises yet!</h2>
@@ -109,7 +117,7 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
   if (sessionComplete) {
     const accuracy = Math.round((stats.correct / (stats.correct + stats.wrong)) * 100)
     return (
-      <ScreenWrapper onBack={onBack} language={learningLanguage}>
+      <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
         <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
           <div className="text-6xl mb-4 animate-bounce-in">
             {accuracy >= 80 ? '🌟' : accuracy >= 50 ? '👍' : '💪'}
@@ -138,11 +146,79 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
     )
   }
 
+  // ── LEARN PHASE ──────────────────────────────────────────────────────────
+  if (phase === 'learn') {
+    return (
+      <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
+        <div className="px-6 pt-4">
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-bold text-gray-400">{currentIdx + 1} / {exercises.length}</span>
+            <div className="flex-1 bg-pink-100 rounded-full h-2">
+              <div
+                className="bg-pink-400 h-2 rounded-full transition-all duration-300"
+                style={{ width: `${((currentIdx + 1) / exercises.length) * 100}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 flex flex-col px-6 py-4 gap-4">
+          {/* Question */}
+          <div className="bg-white rounded-3xl shadow-sm p-6 animate-burst">
+            <p className="text-xs font-black text-gray-400 uppercase tracking-wide mb-3">Question</p>
+            <p className="text-lg font-black text-gray-800 leading-snug">{current.question}</p>
+          </div>
+
+          {/* Answer revealed */}
+          <div className="bg-green-50 border-2 border-green-200 rounded-3xl p-6">
+            <p className="text-xs font-black text-green-500 uppercase tracking-wide mb-2">✅ Answer</p>
+            <p className="text-xl font-black text-green-700">{current.correct_answer}</p>
+          </div>
+
+          {/* Explanation */}
+          <div className="bg-blue-50 border border-blue-100 rounded-3xl p-5">
+            <p className="text-xs font-black text-blue-500 uppercase tracking-wide mb-2">💡 Why?</p>
+            <p className="text-sm font-semibold text-gray-700 leading-relaxed">{current.explanation}</p>
+          </div>
+
+          {/* All options shown for context */}
+          {current.exercise_type === 'multiple_choice' && (
+            <div>
+              <p className="text-xs font-black text-gray-400 uppercase tracking-wide mb-2 px-1">All options</p>
+              <div className="space-y-2">
+                {current.options.map(opt => (
+                  <div
+                    key={opt}
+                    className={`px-4 py-3 rounded-xl text-sm font-semibold ${
+                      opt === current.correct_answer
+                        ? 'bg-green-100 text-green-700 font-black'
+                        : 'bg-gray-50 text-gray-400'
+                    }`}
+                  >
+                    {opt === current.correct_answer ? '✓ ' : ''}
+                    {opt}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button
+            onClick={handleLearnNext}
+            className="w-full py-4 bg-pink-600 hover:bg-pink-700 active:scale-95 text-white font-black rounded-2xl shadow-md transition-all mt-auto"
+          >
+            {currentIdx + 1 >= exercises.length ? 'Start Quiz! 🎯' : 'Got it →'}
+          </button>
+        </div>
+      </ScreenWrapper>
+    )
+  }
+
+  // ── QUIZ PHASE ───────────────────────────────────────────────────────────
   return (
-    <ScreenWrapper onBack={onBack} language={learningLanguage}>
-      {/* Progress */}
+    <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
       <div className="px-6 pt-4">
-        <div className="flex items-center gap-3 mb-1">
+        <div className="flex items-center gap-3">
           <span className="text-xs font-bold text-gray-400">{currentIdx + 1} / {exercises.length}</span>
           <div className="flex-1 bg-pink-100 rounded-full h-2">
             <div
@@ -153,15 +229,12 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
         </div>
       </div>
 
-      {/* Exercise Card */}
       <div className="flex-1 flex flex-col px-6 py-4" ref={cardRef}>
         <div className="bg-white rounded-3xl shadow-sm p-6 mb-4">
-          <div className="flex items-center gap-2 mb-4">
-            <span className="text-xs font-black text-pink-500 uppercase tracking-wide bg-pink-50 px-3 py-1 rounded-full">
-              {current.exercise_type === 'fill_blank' ? '✏️ Fill in the blank' : '🎯 Multiple choice'}
-            </span>
-          </div>
-          <p className="text-lg font-black text-gray-800 leading-snug">{current.question}</p>
+          <span className="text-xs font-black text-pink-500 uppercase tracking-wide bg-pink-50 px-3 py-1 rounded-full">
+            {current.exercise_type === 'fill_blank' ? '✏️ Fill in the blank' : '🎯 Multiple choice'}
+          </span>
+          <p className="text-lg font-black text-gray-800 leading-snug mt-4">{current.question}</p>
         </div>
 
         {current.exercise_type === 'multiple_choice' ? (
@@ -169,13 +242,9 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
             {current.options.map(option => {
               let style = 'border-2 border-gray-100 bg-white text-gray-700 hover:border-pink-200'
               if (answerState !== 'idle') {
-                if (option === current.correct_answer) {
-                  style = 'border-2 border-green-400 bg-green-50 text-green-700'
-                } else if (option === selected && option !== current.correct_answer) {
-                  style = 'border-2 border-red-400 bg-red-50 text-red-700'
-                } else {
-                  style = 'border-2 border-gray-100 bg-gray-50 text-gray-400'
-                }
+                if (option === current.correct_answer) style = 'border-2 border-green-400 bg-green-50 text-green-700'
+                else if (option === selected) style = 'border-2 border-red-400 bg-red-50 text-red-700'
+                else style = 'border-2 border-gray-100 bg-gray-50 text-gray-400'
               }
               return (
                 <button
@@ -185,12 +254,8 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
                   className={`w-full text-left px-5 py-4 rounded-2xl font-bold text-sm transition-all ${style}`}
                 >
                   {option}
-                  {answerState !== 'idle' && option === current.correct_answer && (
-                    <span className="float-right text-green-500">✓</span>
-                  )}
-                  {answerState !== 'idle' && option === selected && option !== current.correct_answer && (
-                    <span className="float-right text-red-500">✗</span>
-                  )}
+                  {answerState !== 'idle' && option === current.correct_answer && <span className="float-right text-green-500">✓</span>}
+                  {answerState !== 'idle' && option === selected && option !== current.correct_answer && <span className="float-right text-red-500">✗</span>}
                 </button>
               )
             })}
@@ -222,13 +287,12 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
           </div>
         )}
 
-        {/* Feedback */}
         {answerState !== 'idle' && (
           <div className={`mt-4 rounded-2xl p-4 animate-burst ${
             answerState === 'correct' ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'
           }`}>
             <p className={`font-black mb-1 ${answerState === 'correct' ? 'text-green-600' : 'text-red-600'}`}>
-              {answerState === 'correct' ? '🎉 Correct!' : `❌ The answer is: ${current.correct_answer}`}
+              {answerState === 'correct' ? '🎉 Correct!' : `❌ Answer: ${current.correct_answer}`}
             </p>
             <p className="text-sm text-gray-600 font-semibold">{current.explanation}</p>
             <button
@@ -246,9 +310,10 @@ export function GrammarMode({ profile, learningLanguage, onBack, onXpGained }: G
   )
 }
 
-function ScreenWrapper({ children, onBack, language }: {
+function ScreenWrapper({ children, onBack, phase, language }: {
   children: React.ReactNode
   onBack: () => void
+  phase: Phase
   language: Language
 }) {
   return (
@@ -262,6 +327,11 @@ function ScreenWrapper({ children, onBack, language }: {
             ←
           </button>
           <span className="font-black text-gray-800">Grammar</span>
+          <span className={`text-xs font-black px-3 py-1 rounded-full ${
+            phase === 'learn' ? 'bg-blue-100 text-blue-600' : 'bg-pink-100 text-pink-600'
+          }`}>
+            {phase === 'learn' ? '📖 Learn' : '🎯 Quiz'}
+          </span>
           <span className="ml-auto text-sm font-bold text-gray-400">
             {LANGUAGE_FLAGS[language]} {LANGUAGE_NAMES[language]}
           </span>

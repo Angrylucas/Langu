@@ -16,9 +16,12 @@ interface CardState {
   status: 'new' | 'learning' | 'known'
 }
 
+type Phase = 'study' | 'quiz'
+
 export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }: FlashcardModeProps) {
   const [cards, setCards] = useState<CardState[]>([])
   const [currentIdx, setCurrentIdx] = useState(0)
+  const [phase, setPhase] = useState<Phase>('study')
   const [flipped, setFlipped] = useState(false)
   const [loading, setLoading] = useState(true)
   const [sessionComplete, setSessionComplete] = useState(false)
@@ -34,7 +37,6 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
       return
     }
 
-    // Try to load from Supabase, fall back to seed data
     const { data: dbCards } = await supabase
       .from('flashcards')
       .select('*')
@@ -48,7 +50,6 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
       created_at: new Date().toISOString(),
     }))
 
-    // Load user progress from Supabase
     const { data: progressData } = await supabase
       .from('user_progress')
       .select('*')
@@ -57,7 +58,6 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
 
     const progressMap = new Map(progressData?.map(p => [p.item_id, p]) ?? [])
 
-    // Sort: "learning" first, then "new", then "known"
     const now = new Date()
     const prioritized = sourceCards
       .map(card => {
@@ -67,19 +67,29 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
         return { card, status: status as 'new' | 'learning' | 'known', nextReview }
       })
       .filter(({ status, nextReview }) => status !== 'known' || nextReview <= now)
-      .sort((a, b) => {
-        const order = { learning: 0, new: 1, known: 2 }
-        return order[a.status] - order[b.status]
-      })
+      .sort((a, b) => ({ learning: 0, new: 1, known: 2 }[a.status] - { learning: 0, new: 1, known: 2 }[b.status]))
       .slice(0, 15)
 
     setCards(prioritized.map(({ card, status }) => ({ card, status })))
     setCurrentIdx(0)
+    setPhase('study')
     setFlipped(false)
     setLoading(false)
   }, [profile.native_language, profile.user_id, learningLanguage])
 
   useEffect(() => { loadCards() }, [loadCards])
+
+  const handleStudyNext = () => {
+    const next = currentIdx + 1
+    if (next >= cards.length) {
+      // All cards studied — start quiz round
+      setCurrentIdx(0)
+      setPhase('quiz')
+      setFlipped(false)
+    } else {
+      setCurrentIdx(next)
+    }
+  }
 
   const handleAnswer = async (isKnown: boolean) => {
     const current = cards[currentIdx]
@@ -87,13 +97,9 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
 
     const newStatus: 'known' | 'learning' = isKnown ? 'known' : 'learning'
     const nextReview = new Date()
-    if (isKnown) {
-      nextReview.setDate(nextReview.getDate() + 3) // known: review in 3 days
-    } else {
-      nextReview.setMinutes(nextReview.getMinutes() + 10) // still learning: review in 10 min
-    }
+    if (isKnown) nextReview.setDate(nextReview.getDate() + 3)
+    else nextReview.setMinutes(nextReview.getMinutes() + 10)
 
-    // Save progress
     if (!current.card.id.startsWith('seed-')) {
       await supabase.from('user_progress').upsert({
         user_id: profile.user_id,
@@ -108,20 +114,14 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
     const xp = 10
     setXpEarned(prev => prev + xp)
     onXpGained(xp)
-
     setStats(prev => ({
-      ...prev,
       known: isKnown ? prev.known + 1 : prev.known,
       learning: !isKnown ? prev.learning + 1 : prev.learning,
     }))
 
     const next = currentIdx + 1
-    if (next >= cards.length) {
-      setSessionComplete(true)
-    } else {
-      setCurrentIdx(next)
-      setFlipped(false)
-    }
+    if (next >= cards.length) setSessionComplete(true)
+    else { setCurrentIdx(next); setFlipped(false) }
   }
 
   if (loading) {
@@ -134,7 +134,7 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
 
   if (cards.length === 0) {
     return (
-      <ScreenWrapper onBack={onBack} title="Flashcards" language={learningLanguage}>
+      <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
         <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
           <div className="text-6xl mb-4">🎉</div>
           <h2 className="text-2xl font-black text-gray-800 mb-2">All caught up!</h2>
@@ -149,7 +149,7 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
 
   if (sessionComplete) {
     return (
-      <ScreenWrapper onBack={onBack} title="Flashcards" language={learningLanguage}>
+      <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
         <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
           <div className="text-6xl mb-4 animate-bounce-in">🏆</div>
           <h2 className="text-2xl font-black text-gray-800 mb-2">Session complete!</h2>
@@ -177,36 +177,81 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
 
   const current = cards[currentIdx]
 
+  // ── STUDY PHASE ──────────────────────────────────────────────────────────
+  if (phase === 'study') {
+    return (
+      <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
+        <div className="px-6 pt-4">
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-bold text-gray-400">{currentIdx + 1} / {cards.length}</span>
+            <div className="flex-1 bg-violet-100 rounded-full h-2">
+              <div
+                className="bg-violet-400 h-2 rounded-full transition-all duration-300"
+                style={{ width: `${((currentIdx + 1) / cards.length) * 100}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 flex flex-col items-center justify-center px-6 py-4 gap-4">
+          {/* Study card — both sides visible */}
+          <div className="w-full max-w-sm bg-white rounded-3xl shadow-lg overflow-hidden animate-burst">
+            {/* Word side */}
+            <div className="flex flex-col items-center justify-center p-8 border-b border-violet-50">
+              <div className="text-3xl mb-3">{LANGUAGE_FLAGS[current.card.from_language]}</div>
+              <p className="text-2xl font-black text-gray-800 text-center">{current.card.word}</p>
+              <p className="text-xs text-gray-400 font-semibold uppercase tracking-wide mt-2">
+                {LANGUAGE_NAMES[current.card.from_language]}
+              </p>
+            </div>
+            {/* Translation side */}
+            <div className="flex flex-col items-center justify-center p-8 bg-gradient-to-br from-violet-500 to-purple-600">
+              <div className="text-3xl mb-3">{LANGUAGE_FLAGS[current.card.to_language]}</div>
+              <p className="text-xl font-black text-white text-center mb-3">{current.card.translation}</p>
+              <p className="text-xs text-violet-200 font-semibold text-center leading-relaxed">
+                {current.card.example_sentence}
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={handleStudyNext}
+            className="w-full max-w-sm py-4 bg-violet-600 hover:bg-violet-700 active:scale-95 text-white font-black rounded-2xl shadow-md transition-all"
+          >
+            {currentIdx + 1 >= cards.length ? 'Start Quiz! 🎯' : 'Next →'}
+          </button>
+          <p className="text-xs text-gray-400 font-semibold">Study all cards, then quiz yourself</p>
+        </div>
+      </ScreenWrapper>
+    )
+  }
+
+  // ── QUIZ PHASE ───────────────────────────────────────────────────────────
   return (
-    <ScreenWrapper onBack={onBack} title="Flashcards" language={learningLanguage}>
-      {/* Progress */}
+    <ScreenWrapper onBack={onBack} phase={phase} language={learningLanguage}>
       <div className="px-6 pt-4">
-        <div className="flex items-center gap-3 mb-1">
+        <div className="flex items-center gap-3">
           <span className="text-xs font-bold text-gray-400">{currentIdx + 1} / {cards.length}</span>
           <div className="flex-1 bg-violet-100 rounded-full h-2">
             <div
               className="bg-violet-500 h-2 rounded-full transition-all duration-300"
-              style={{ width: `${((currentIdx) / cards.length) * 100}%` }}
+              style={{ width: `${(currentIdx / cards.length) * 100}%` }}
             />
           </div>
         </div>
       </div>
 
-      {/* Card */}
       <div className="flex-1 flex flex-col items-center justify-center px-6 py-4">
-        <div className="card-3d w-full max-w-sm" style={{ height: '280px' }}>
+        <div className="card-3d w-full max-w-sm" style={{ height: '260px' }}>
           <div
             className={`card-inner w-full h-full cursor-pointer ${flipped ? 'flipped' : ''}`}
             onClick={() => setFlipped(f => !f)}
           >
-            {/* Front */}
             <div className="card-face bg-white rounded-3xl shadow-lg flex flex-col items-center justify-center p-8 select-none">
               <div className="text-4xl mb-4">{LANGUAGE_FLAGS[current.card.from_language]}</div>
               <p className="text-2xl font-black text-gray-800 text-center mb-2">{current.card.word}</p>
               <p className="text-xs text-gray-400 font-bold uppercase tracking-wide mt-auto">Tap to reveal</p>
             </div>
-
-            {/* Back */}
             <div className="card-face back bg-gradient-to-br from-violet-500 to-purple-600 rounded-3xl shadow-lg flex flex-col items-center justify-center p-8 select-none">
               <div className="text-4xl mb-4">{LANGUAGE_FLAGS[current.card.to_language]}</div>
               <p className="text-xl font-black text-white text-center mb-3">{current.card.translation}</p>
@@ -217,8 +262,7 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
           </div>
         </div>
 
-        {/* Answer buttons */}
-        {flipped && (
+        {flipped ? (
           <div className="flex gap-4 mt-8 w-full max-w-sm animate-burst">
             <button
               onClick={() => handleAnswer(false)}
@@ -233,9 +277,7 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
               ✅ Got it!
             </button>
           </div>
-        )}
-
-        {!flipped && (
+        ) : (
           <p className="mt-6 text-xs text-gray-400 font-semibold">Tap the card to flip it</p>
         )}
       </div>
@@ -244,14 +286,11 @@ export function FlashcardMode({ profile, learningLanguage, onBack, onXpGained }:
 }
 
 function ScreenWrapper({
-  children,
-  onBack,
-  title,
-  language,
+  children, onBack, phase, language,
 }: {
   children: React.ReactNode
   onBack: () => void
-  title: string
+  phase: Phase
   language: Language
 }) {
   return (
@@ -264,7 +303,14 @@ function ScreenWrapper({
           >
             ←
           </button>
-          <span className="font-black text-gray-800">{title}</span>
+          <span className="font-black text-gray-800">Flashcards</span>
+          <span className={`text-xs font-black px-3 py-1 rounded-full ${
+            phase === 'study'
+              ? 'bg-blue-100 text-blue-600'
+              : 'bg-violet-100 text-violet-600'
+          }`}>
+            {phase === 'study' ? '📖 Study' : '🎯 Quiz'}
+          </span>
           <span className="ml-auto text-sm font-bold text-gray-400">
             {LANGUAGE_FLAGS[language]} {LANGUAGE_NAMES[language]}
           </span>
